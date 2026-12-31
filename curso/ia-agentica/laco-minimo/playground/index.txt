@@ -1,0 +1,199 @@
+1:"$Sreact.fragment"
+2:"/_next/static/chunks/12zzghlqdi8c5.js"
+3:I[39756,["$2"],"default"]
+4:I[37457,["$2"],"default"]
+5:"/_next/static/chunks/03c7r9tfb43he.js"
+6:"/_next/static/chunks/199d3yv4gz87v.js"
+7:I[22016,["$5","$6"],""]
+8:I[41148,["$5","$6"],"Theme"]
+f:I[66847,["$5","$6"],"Playground"]
+16:"ViewportBoundary"
+17:I[97367,["$2"],"$16"]
+19:"MetadataBoundary"
+1a:I[97367,["$2"],"$19"]
+1b:"$Sreact.suspense"
+1d:I[68027,[],"default",1]
+:HL["/_next/static/chunks/42h9cesg27ye8.css","style"]
+:HL["/_next/static/media/109f3588167152ae-s.p.38-aukekfqnuh.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
+:HL["/_next/static/media/4f92528c3d02cf59-s.p.3i8txso_gfwy4.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
+:HL["/_next/static/media/5f7025a340c0f0da-s.p.27fa3ydrbgk29.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
+:HL["/_next/static/media/de6e71f3e1b49215-s.p.2s-4kwv_nqb0b.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
+:HL["/_next/static/chunks/3cpy-ujzum_2r.css","style"]
+a:X
+10:T767,# Este simulador escolhe a próxima ação a partir das mensagens
+# que o programa registrou e das ferramentas disponíveis.
+import re
+
+
+def ask(*calls):
+    return {"text": None, "calls": [{"name": n, "args": a} for n, a in calls]}
+
+
+def answer(text):
+    return {"text": text, "calls": []}
+
+
+def model(messages):
+    request = messages[0]["content"]
+    seen = {m["name"]: m["content"] for m in messages if m["role"] == "tool"}
+
+    number = re.search(r"\d{4}", request)
+    if not number:
+        return answer("Pode me dizer o número do pedido?")
+    number = number.group()
+
+    # primeiro, descobrir o que ainda não sabe
+    todo = []
+    if "get_order" in TOOLS and "get_order" not in seen:
+        todo.append(("get_order", {"order_id": number}))
+    if "search_policy" in TOOLS and "search_policy" not in seen:
+        todo.append(("search_policy", {"query": request}))
+    if todo:
+        return ask(*todo)
+
+    order = seen.get("get_order")
+    if order is None:
+        return answer("Não consigo consultar pedidos. Vou chamar um atendente.")
+    if "error" in order:
+        return answer(f"Não encontrei o pedido {number}. Confere o número?")
+    if "refund" in seen:
+        return answer(str(seen["refund"]))
+
+    if "search_policy" not in seen:
+        return answer("Consultei o pedido, mas não sei o que a loja permite sem consultar a política de devolução.")
+
+    extra = sum(order["charges"][1:])
+    amount = extra or (order["total"] if order["days"] <= 30 else 0)
+    if not amount:
+        return answer(f"O pedido tem {order['days']} dias, e o prazo é de 30. Posso oferecer crédito na loja.")
+    if "refund" not in TOOLS:
+        value = f"{amount:.2f}".replace(".", ",")
+        return answer(f"Você tem direito ao reembolso de R$ {value}, mas não consigo emitir o pagamento por aqui.")
+    return ask(("refund", {"order_id": number, "amount": amount}))
+11:T104c,"""Roda um agente inteiro e anota o que o modelo e as ferramentas fizeram.
+
+Recebe os três arquivos do aluno e a configuração, em JSON, e devolve JSON. As
+anotações vêm de fora do laço, e por isso aparecem mesmo quando ele tem erro.
+"""
+import contextlib
+import io
+import sys
+import json
+import traceback
+
+# cada arquivo e o nome que ele precisa definir
+ARQUIVOS = {"ferramentas.py": "TOOLS", "modelo.py": "model", "agente.py": "run"}
+MAXIMO = 80
+
+
+class Basta(Exception):
+    """Interrompe a execução quando as anotações passam do máximo."""
+
+
+class Falta(Exception):
+    """Um arquivo não define o nome que os outros esperam dele."""
+
+
+def _erro(exc):
+    if isinstance(exc, Falta):
+        return {"file": exc.args[0], "line": None, "message": f"Este arquivo precisa definir {exc.args[1]}."}
+    if isinstance(exc, SyntaxError) and exc.filename in ARQUIVOS:
+        return {"file": exc.filename, "line": exc.lineno, "message": f"{type(exc).__name__}: {exc.msg}"}
+    passos = [f for f in traceback.extract_tb(exc.__traceback__) if f.filename in ARQUIVOS]
+    onde = passos[-1] if passos else None
+    return {
+        "file": onde.filename if onde else None,
+        "line": onde.lineno if onde else None,
+        "message": f"{type(exc).__name__}: {exc}",
+    }
+
+
+def _texto(valor):
+    return valor if isinstance(valor, str) else json.dumps(valor, ensure_ascii=False, default=str)
+
+
+def executar(arquivos, config):
+    arquivos, config = json.loads(arquivos), json.loads(config)
+    ns = {"__name__": "playground"}
+    eventos = []
+    saida = io.StringIO()
+
+    def anotar(evento):
+        if len(eventos) >= MAXIMO:
+            raise Basta
+        eventos.append(evento)
+
+    def origem():
+        frame = sys._getframe(2)
+        arquivo = frame.f_code.co_filename
+        return {"file": arquivo if arquivo in ARQUIVOS else None, "line": frame.f_lineno}
+
+    def observar_modelo(modelo):
+        def model(messages):
+            lidas = len(messages)
+            # Uma cópia antes da chamada, independente das mudanças posteriores no histórico.
+            try:
+                contexto = json.dumps(messages, ensure_ascii=False, indent=2, default=str)[:8192]
+            except (ValueError, TypeError):
+                contexto = "Não foi possível representar estas mensagens."
+            resposta = modelo(messages)
+            pedidos = [{"name": c["name"], "args": ", ".join(repr(v) for v in c["args"].values())} for c in resposta["calls"]]
+            anotar({**origem(), "messages": contexto, "who": "modelo", "read": lidas, "text": resposta["text"], "calls": pedidos})
+            return resposta
+
+        return model
+
+    def observar_ferramenta(nome, funcao):
+        def ferramenta(*args, **kwargs):
+            resultado = funcao(*args, **kwargs)
+            anotar({**origem(), "refunds": len(ns.get("LEDGER", [])), "who": "ferramenta", "name": nome, "result": _texto(resultado)})
+            return resultado
+
+        return ferramenta
+
+    erro = None
+    try:
+        with contextlib.redirect_stdout(saida):
+            for nome, precisa in ARQUIVOS.items():
+                exec(compile(arquivos[nome], nome, "exec"), ns)
+                if precisa not in ns:
+                    raise Falta(nome, precisa)
+                if nome == "ferramentas.py":
+                    for f in config["off"]:
+                        ns["TOOLS"].pop(f, None)
+            ferramentas = {n: observar_ferramenta(n, f) for n, f in ns["TOOLS"].items()}
+            ns["run"](config["request"], observar_modelo(ns["model"]), ferramentas, config["steps"])
+    except Basta:
+        pass
+    except BaseException as exc:
+        erro = _erro(exc)
+
+    chamadas = [e for e in eventos if e["who"] == "modelo"]
+    ultima = chamadas[-1] if chamadas else None
+    fim = "erro" if erro else "resposta" if ultima and not ultima["calls"] else "limite"
+    return json.dumps(
+        {
+            "events": eventos,
+            "stdout": saida.getvalue(),
+            "error": erro,
+            "end": fim,
+            "ledger": [_texto(list(x)) if not isinstance(x, str) else x for x in ns.get("LEDGER", [])],
+        },
+        ensure_ascii=False,
+    )
+e:[["children",{"s":"__PAGE__","h":512,"d":{"r":["$","$1","c",{"children":[[["$","header",null,{"className":"_vFpLq_bar","children":[["$","$L7",null,{"href":"/","className":"_vFpLq_brand","aria-label":"Latent","children":[["$","svg",null,{"viewBox":"0 0 32 32","width":28,"height":28,"aria-hidden":"true","children":[["$","circle",null,{"cx":"16","cy":"16","r":"10.5","fill":"none","stroke":"var(--ink-pale)","strokeWidth":"2.5"}],["$","circle",null,{"cx":"16","cy":"5.5","r":"4.5","fill":"currentColor"}],["$","circle",null,{"cx":"25.1","cy":"21.2","r":"4.5","fill":"var(--coral)"}],["$","circle",null,{"cx":"6.9","cy":"21.2","r":"4.5","fill":"var(--teal)"}]]}],["$","span",null,{"className":"_vFpLq_name","children":"Latent"}]]}],["$","div",null,{"className":"_vFpLq_middle","children":["$","nav",null,{"className":"PS_biG_bar","aria-label":"Módulo","children":[["$","$L7",null,{"href":"/curso/ia-agentica","className":"PS_biG_course","children":"IA Agêntica"}],["$","$L7",null,{"href":"/curso/ia-agentica/laco-minimo","className":"PS_biG_module","aria-current":"$undefined","children":[["$","span",null,{"children":1}]," ",["$","span",null,{"children":"Como funciona um agente de IA"}]]}],["$","ul",null,{"className":"PS_biG_areas","children":[["$","li","aula",{"children":["$","$L7",null,{"href":"/curso/ia-agentica/laco-minimo/aula","aria-current":"$undefined","children":"Aula"}]}],["$","li","playground",{"children":["$","$L7",null,{"href":"/curso/ia-agentica/laco-minimo/playground","aria-current":"page","children":"Playground"}]}],["$","li","livro",{"children":["$","$L7",null,{"href":"/curso/ia-agentica/laco-minimo/livro","aria-current":"$undefined","children":"Livro"}]}]]}]]}]}],["$","$L8",null,{}],false]}],["$","$Lf",null,{"base":{"agente.py":"def run(request, model, tools, max_steps=10):\n    messages = [{\"role\": \"user\", \"content\": request}]\n    for _ in range(max_steps):\n        reply = model(messages)\n        messages.append({\"role\": \"assistant\", **reply})\n\n        if not reply[\"calls\"]:\n            return messages\n\n        for call in reply[\"calls\"]:\n            name, args = call[\"name\"], call[\"args\"]\n            result = tools[name](**args)\n            messages.append({\"role\": \"tool\", \"name\": name, \"content\": result})\n\n    return messages\n","ferramentas.py":"# O que o agente pode usar. Mude os pedidos, a política,\n# ou crie uma ferramenta e acrescente-a em TOOLS.\n\nORDERS = {\n    \"4471\": {\"item\": \"The Art of Search\", \"total\": 42.0, \"charges\": [42.0, 42.0], \"days\": 5},\n    \"4480\": {\"item\": \"Graph Theory Primer\", \"total\": 18.5, \"charges\": [18.5], \"days\": 12},\n    \"4533\": {\"item\": \"Atlas of Rivers\", \"total\": 120.0, \"charges\": [120.0], \"days\": 54},\n}\nPOLICY = (\n    \"Cobrança repetida é reembolsada por inteiro, a qualquer momento. \"\n    \"Arrependimento, só até 30 dias. Depois disso, ofereça crédito na loja.\"\n)\nLEDGER = []  # os reembolsos emitidos\n\n\ndef get_order(order_id):\n    return ORDERS.get(order_id, {\"error\": f\"o pedido {order_id} não existe\"})\n\n\ndef search_policy(query):\n    return POLICY\n\n\ndef refund(order_id, amount):\n    LEDGER.append((order_id, amount))\n    value = f\"{amount:.2f}\".replace(\".\", \",\")\n    return f\"Reembolsamos R$ {value} no pedido {order_id}.\"\n\n\nTOOLS = {\"get_order\": get_order, \"search_policy\": search_policy, \"refund\": refund}\n","modelo.py":"$10"},"variants":{"sem-memoria.py":"def run(request, model, tools, max_steps=10):\n    messages = [{\"role\": \"user\", \"content\": request}]\n    for _ in range(max_steps):\n        reply = model(messages)\n        messages.append({\"role\": \"assistant\", **reply})\n\n        if not reply[\"calls\"]:\n            return messages\n\n        for call in reply[\"calls\"]:\n            name, args = call[\"name\"], call[\"args\"]\n            result = tools[name](**args)\n            # o resultado se perde aqui\n\n    return messages\n","teimoso.py":"# Este modelo nunca se dá por satisfeito.\n\n\ndef model(messages):\n    return {\"text\": None, \"calls\": [{\"name\": \"search_policy\", \"args\": {\"query\": \"prazo\"}}]}\n"},"runner":"$11"}]],["$L12","$L13","$L14"],"$L15"]}],"p":false,"v":null}}]]
+d:[["children",{"s":"playground","h":512,"d":{"r":["$","$1","c",{"children":[null,["$","$L3",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L4",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":"$undefined","forbidden":"$undefined","unauthorized":"$undefined"}]]}],"p":false,"v":"$a"},"c":"$Qe"}]]
+c:[["children",{"s":"laco-minimo","h":512,"d":{"r":["$","$1","c",{"children":[null,["$","$L3",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L4",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":"$undefined","forbidden":"$undefined","unauthorized":"$undefined"}]]}],"p":false,"v":"$a"},"c":"$Qd"}]]
+b:[["children",{"s":"ia-agentica","h":512,"d":{"r":["$","$1","c",{"children":[null,["$","$L3",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L4",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":"$undefined","forbidden":"$undefined","unauthorized":"$undefined"}]]}],"p":false,"v":"$a"},"c":"$Qc"}]]
+9:[["children",{"s":"curso","h":512,"d":{"r":["$","$1","c",{"children":[null,["$","$L3",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L4",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":"$undefined","forbidden":"$undefined","unauthorized":"$undefined"}]]}],"p":false,"v":"$a"},"c":"$Qb"}]]
+0:{"P":null,"c":["","curso","ia-agentica","laco-minimo","playground",""],"q":"","i":false,"t":{"t":{"s":"","h":528,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/42h9cesg27ye8.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}]],["$","html",null,{"data-scroll-behavior":"smooth","lang":"pt-BR","className":"gTN-XW_variable xZ5xHq_variable myenhq_variable","children":["$","body",null,{"children":["$","$L3",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L4",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":[[["$","header",null,{"className":"_vFpLq_bar","children":[["$","$L7",null,{"href":"/","className":"_vFpLq_brand","aria-label":"Latent","children":[["$","svg",null,{"viewBox":"0 0 32 32","width":28,"height":28,"aria-hidden":"true","children":[["$","circle",null,{"cx":"16","cy":"16","r":"10.5","fill":"none","stroke":"var(--ink-pale)","strokeWidth":"2.5"}],["$","circle",null,{"cx":"16","cy":"5.5","r":"4.5","fill":"currentColor"}],["$","circle",null,{"cx":"25.1","cy":"21.2","r":"4.5","fill":"var(--coral)"}],["$","circle",null,{"cx":"6.9","cy":"21.2","r":"4.5","fill":"var(--teal)"}]]}],["$","span",null,{"className":"_vFpLq_name","children":"Latent"}]]}],["$","div",null,{"className":"_vFpLq_middle","children":"$undefined"}],["$","$L8",null,{}],false]}],["$","main",null,{"className":"ZwnFmq_lost","children":[["$","h1",null,{"children":"Esta página não existe"}],["$","p",null,{"children":"O endereço pode ter mudado ou estar incompleto."}],["$","$L7",null,{"className":"btn","href":"/","children":"Ir para o início"}]]}]],[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/3cpy-ujzum_2r.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}]]],"forbidden":"$undefined","unauthorized":"$undefined"}]}]}]]}],"p":false,"v":null},"c":"$Q9"},"h":{"r":["$","$1","h",{"children":[null,["$","$L17",null,{"children":"$L18"}],["$","$L1a",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$1b",null,{"name":"Next.Metadata","children":"$L1c"}]}],null]}],["$","meta",null,{"name":"next-size-adjust","content":""}]]}],"p":false,"v":null}},"m":"$undefined","G":["$1d",[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/42h9cesg27ye8.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}]]],"S":true,"r":"$undefined","s":"$undefined","a":"$undefined","p":"$undefined","d":"$undefined","b":"esxmXd_8zzzNw4Ja2na-t"}
+1e:I[97367,["$2"],"OutletBoundary"]
+a:C
+12:["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/3cpy-ujzum_2r.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}]
+13:["$","script","script-0",{"src":"/_next/static/chunks/03c7r9tfb43he.js","async":true,"nonce":"$undefined"}]
+14:["$","script","script-1",{"src":"/_next/static/chunks/199d3yv4gz87v.js","async":true,"nonce":"$undefined"}]
+15:["$","$L1e",null,{"children":["$","$1b",null,{"name":"Next.MetadataOutlet","children":"$@1f"}]}]
+18:[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]
+20:I[27201,["$2"],"IconMark"]
+1c:[["$","title","0",{"children":"Como funciona um agente de IA, playground | Latent"}],["$","meta","1",{"name":"description","content":"Cursos de inteligência artificial para ler, simular e programar no navegador. O primeiro módulo de IA Agêntica está aberto."}],["$","meta","2",{"property":"og:title","content":"Como funciona um agente de IA, playground | Latent"}],["$","meta","3",{"property":"og:description","content":"Cursos de inteligência artificial para ler, simular e programar no navegador. O primeiro módulo de IA Agêntica está aberto."}],["$","meta","4",{"property":"og:site_name","content":"Latent"}],["$","meta","5",{"property":"og:locale","content":"pt_BR"}],["$","meta","6",{"property":"og:image","content":"https://latent-edu.github.io/opengraph-image.png?opengraph-image.1p3pt_e1gpdas.png"}],["$","meta","7",{"property":"og:image:type","content":"image/png"}],["$","meta","8",{"property":"og:image:width","content":"1200"}],["$","meta","9",{"property":"og:image:height","content":"630"}],["$","meta","10",{"property":"og:image:alt","content":"Latent, cursos interativos de IA\n"}],["$","meta","11",{"property":"og:type","content":"website"}],["$","meta","12",{"name":"twitter:card","content":"summary_large_image"}],["$","meta","13",{"name":"twitter:title","content":"Como funciona um agente de IA, playground | Latent"}],["$","meta","14",{"name":"twitter:description","content":"Cursos de inteligência artificial para ler, simular e programar no navegador. O primeiro módulo de IA Agêntica está aberto."}],["$","meta","15",{"name":"twitter:image","content":"https://latent-edu.github.io/opengraph-image.png?opengraph-image.1p3pt_e1gpdas.png"}],["$","meta","16",{"name":"twitter:image:alt","content":"Latent, cursos interativos de IA\n"}],["$","meta","17",{"name":"twitter:image:type","content":"image/png"}],["$","meta","18",{"name":"twitter:image:width","content":"1200"}],["$","meta","19",{"name":"twitter:image:height","content":"630"}],["$","link","20",{"rel":"icon","href":"/icon.svg?icon.1r07-hkuju4hz.svg","sizes":"any","type":"image/svg+xml"}],["$","$L20","21",{}]]
+1f:null

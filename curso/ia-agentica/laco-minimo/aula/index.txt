@@ -1,0 +1,381 @@
+1:"$Sreact.fragment"
+2:"/_next/static/chunks/12zzghlqdi8c5.js"
+3:I[39756,["$2"],"default"]
+4:I[37457,["$2"],"default"]
+5:"/_next/static/chunks/03c7r9tfb43he.js"
+6:"/_next/static/chunks/44yw9gmc4mx3e.js"
+7:"/_next/static/chunks/1qb5-hdj-o24p.js"
+8:I[22016,["$5","$6","$7"],""]
+9:I[41148,["$5","$6","$7"],"Theme"]
+10:I[65378,["$5","$6","$7"],"Lesson"]
+1b:"ViewportBoundary"
+1c:I[97367,["$2"],"$1b"]
+1e:"MetadataBoundary"
+1f:I[97367,["$2"],"$1e"]
+20:"$Sreact.suspense"
+22:I[68027,[],"default",1]
+:HL["/_next/static/chunks/42h9cesg27ye8.css","style"]
+:HL["/_next/static/media/109f3588167152ae-s.p.38-aukekfqnuh.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
+:HL["/_next/static/media/4f92528c3d02cf59-s.p.3i8txso_gfwy4.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
+:HL["/_next/static/media/5f7025a340c0f0da-s.p.27fa3ydrbgk29.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
+:HL["/_next/static/media/de6e71f3e1b49215-s.p.2s-4kwv_nqb0b.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
+:HL["/_next/static/chunks/3cpy-ujzum_2r.css","style"]
+b:X
+11:T732,"""Roda o código do aluno e depois os testes do laboratório.
+
+Recebe três textos, AMBIENTE, CODIGO e TESTES, e devolve JSON com a saída
+impressa, o erro (se houver) e o resultado de cada teste.
+"""
+import contextlib
+import io
+import json
+import traceback
+
+NOME = "seu_codigo.py"
+
+
+def _erro(exc):
+    """O traceback só com as linhas que pertencem ao aluno."""
+    if isinstance(exc, SyntaxError) and exc.filename == NOME:
+        return f"Linha {exc.lineno}: {type(exc).__name__}: {exc.msg}"
+    linhas = [f.lineno for f in traceback.extract_tb(exc.__traceback__) if f.filename == NOME]
+    onde = f"Linha {linhas[-1]}: " if linhas else ""
+    return f"{onde}{type(exc).__name__}: {exc}"
+
+
+def executar(ambiente, codigo, testes):
+    ns = {"__name__": "laboratorio"}
+    exec(compile(ambiente, "ambiente.py", "exec"), ns)
+    saida = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(saida):
+            exec(compile(codigo, NOME, "exec"), ns)
+    except BaseException as exc:
+        return json.dumps({"stdout": saida.getvalue(), "error": _erro(exc), "tests": []})
+
+    if not callable(ns.get("run")):
+        return json.dumps({"stdout": saida.getvalue(), "tests": [],
+                           "error": "A função run não foi encontrada. Os testes precisam dela."})
+
+    exec(compile(testes, "testes.py", "exec"), ns)
+    resultados = []
+    for teste in ns["TESTS"]:
+        detalhe = None
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                teste(ns["run"])
+        except AssertionError as exc:
+            detalhe = str(exc)
+        except BaseException as exc:
+            detalhe = _erro(exc)
+        resultados.append({"name": teste.__doc__, "ok": detalhe is None, "detail": detalhe})
+    return json.dumps({"stdout": saida.getvalue(), "error": None, "tests": resultados})
+12:T104c,"""Roda um agente inteiro e anota o que o modelo e as ferramentas fizeram.
+
+Recebe os três arquivos do aluno e a configuração, em JSON, e devolve JSON. As
+anotações vêm de fora do laço, e por isso aparecem mesmo quando ele tem erro.
+"""
+import contextlib
+import io
+import sys
+import json
+import traceback
+
+# cada arquivo e o nome que ele precisa definir
+ARQUIVOS = {"ferramentas.py": "TOOLS", "modelo.py": "model", "agente.py": "run"}
+MAXIMO = 80
+
+
+class Basta(Exception):
+    """Interrompe a execução quando as anotações passam do máximo."""
+
+
+class Falta(Exception):
+    """Um arquivo não define o nome que os outros esperam dele."""
+
+
+def _erro(exc):
+    if isinstance(exc, Falta):
+        return {"file": exc.args[0], "line": None, "message": f"Este arquivo precisa definir {exc.args[1]}."}
+    if isinstance(exc, SyntaxError) and exc.filename in ARQUIVOS:
+        return {"file": exc.filename, "line": exc.lineno, "message": f"{type(exc).__name__}: {exc.msg}"}
+    passos = [f for f in traceback.extract_tb(exc.__traceback__) if f.filename in ARQUIVOS]
+    onde = passos[-1] if passos else None
+    return {
+        "file": onde.filename if onde else None,
+        "line": onde.lineno if onde else None,
+        "message": f"{type(exc).__name__}: {exc}",
+    }
+
+
+def _texto(valor):
+    return valor if isinstance(valor, str) else json.dumps(valor, ensure_ascii=False, default=str)
+
+
+def executar(arquivos, config):
+    arquivos, config = json.loads(arquivos), json.loads(config)
+    ns = {"__name__": "playground"}
+    eventos = []
+    saida = io.StringIO()
+
+    def anotar(evento):
+        if len(eventos) >= MAXIMO:
+            raise Basta
+        eventos.append(evento)
+
+    def origem():
+        frame = sys._getframe(2)
+        arquivo = frame.f_code.co_filename
+        return {"file": arquivo if arquivo in ARQUIVOS else None, "line": frame.f_lineno}
+
+    def observar_modelo(modelo):
+        def model(messages):
+            lidas = len(messages)
+            # Uma cópia antes da chamada, independente das mudanças posteriores no histórico.
+            try:
+                contexto = json.dumps(messages, ensure_ascii=False, indent=2, default=str)[:8192]
+            except (ValueError, TypeError):
+                contexto = "Não foi possível representar estas mensagens."
+            resposta = modelo(messages)
+            pedidos = [{"name": c["name"], "args": ", ".join(repr(v) for v in c["args"].values())} for c in resposta["calls"]]
+            anotar({**origem(), "messages": contexto, "who": "modelo", "read": lidas, "text": resposta["text"], "calls": pedidos})
+            return resposta
+
+        return model
+
+    def observar_ferramenta(nome, funcao):
+        def ferramenta(*args, **kwargs):
+            resultado = funcao(*args, **kwargs)
+            anotar({**origem(), "refunds": len(ns.get("LEDGER", [])), "who": "ferramenta", "name": nome, "result": _texto(resultado)})
+            return resultado
+
+        return ferramenta
+
+    erro = None
+    try:
+        with contextlib.redirect_stdout(saida):
+            for nome, precisa in ARQUIVOS.items():
+                exec(compile(arquivos[nome], nome, "exec"), ns)
+                if precisa not in ns:
+                    raise Falta(nome, precisa)
+                if nome == "ferramentas.py":
+                    for f in config["off"]:
+                        ns["TOOLS"].pop(f, None)
+            ferramentas = {n: observar_ferramenta(n, f) for n, f in ns["TOOLS"].items()}
+            ns["run"](config["request"], observar_modelo(ns["model"]), ferramentas, config["steps"])
+    except Basta:
+        pass
+    except BaseException as exc:
+        erro = _erro(exc)
+
+    chamadas = [e for e in eventos if e["who"] == "modelo"]
+    ultima = chamadas[-1] if chamadas else None
+    fim = "erro" if erro else "resposta" if ultima and not ultima["calls"] else "limite"
+    return json.dumps(
+        {
+            "events": eventos,
+            "stdout": saida.getvalue(),
+            "error": erro,
+            "end": fim,
+            "ledger": [_texto(list(x)) if not isinstance(x, str) else x for x in ns.get("LEDGER", [])],
+        },
+        ensure_ascii=False,
+    )
+13:T8d1,"""O balcão da Marginalia Books, reduzido do módulo desk.py do livro.
+
+O "modelo" daqui é um roteiro determinístico que lê o histórico e escolhe o
+próximo passo. Assim os testes dão sempre o mesmo resultado e nenhuma chave
+de API é necessária.
+"""
+
+ORDERS = {
+    "4471": {"item": "The Art of Search", "total": 42.0, "charges": [42.0, 42.0]},
+    "4480": {"item": "Graph Theory Primer", "total": 18.5, "charges": [18.5]},
+}
+POLICY = "Toda cobrança depois da primeira é reembolsada por inteiro."
+LEDGER = []
+TOOL_LOG = []
+MODEL_CALLS = []
+
+
+def reset():
+    LEDGER.clear()
+    TOOL_LOG.clear()
+    MODEL_CALLS.clear()
+
+
+def get_order(order_id):
+    TOOL_LOG.append("get_order")
+    return ORDERS.get(order_id, {"error": f"pedido {order_id} não existe"})
+
+
+def search_policy(query):
+    TOOL_LOG.append("search_policy")
+    return POLICY
+
+
+def refund(order_id, amount):
+    TOOL_LOG.append("refund")
+    LEDGER.append((order_id, amount))
+    return f"reembolsado {amount:.2f} no pedido {order_id}"
+
+
+TOOLS = {"get_order": get_order, "search_policy": search_policy, "refund": refund}
+
+
+def model(messages):
+    MODEL_CALLS.append(len(messages))
+    seen = {m["name"]: m["content"] for m in messages if m["role"] == "tool"}
+    if "get_order" not in seen or "search_policy" not in seen:
+        return {"text": None, "calls": [
+            {"name": "get_order", "args": {"order_id": "4471"}},
+            {"name": "search_policy", "args": {"query": "cobrança duplicada"}},
+        ]}
+    if "refund" not in seen:
+        extra = sum(seen["get_order"]["charges"][1:])
+        return {"text": None, "calls": [
+            {"name": "refund", "args": {"order_id": "4471", "amount": extra}},
+        ]}
+    return {"text": "A cobrança duplicada de 42,00 foi reembolsada.", "calls": []}
+
+
+def show(messages):
+    for m in messages:
+        if m["role"] == "assistant":
+            for c in m["calls"]:
+                args = ", ".join(repr(v) for v in c["args"].values())
+                print(f"modelo      {c['name']}({args})")
+            if m["text"]:
+                print(f"modelo      {m['text']}")
+        elif m["role"] == "tool":
+            print(f"ferramenta  {m['content']}")
+        else:
+            print(f"cliente     {m['content']}")
+14:T844,# Um teste por passo, na ordem em que o aluno escreve. O tutor responde ao primeiro que falha.
+
+
+def _uma_volta(run):
+    usos = []
+
+    def modelo(messages):
+        if len(usos) or len(messages) > 1:
+            return {"text": "Pronto.", "calls": []}
+        return {"text": None, "calls": [{"name": "eco", "args": {"palavra": "oi"}}]}
+
+    def eco(palavra):
+        usos.append(palavra)
+        return f"ouvi {palavra}"
+
+    return usos, run("Oi", modelo, {"eco": eco}) or []
+
+
+def test_roda(run):
+    """Executa a função solicitada pelo modelo"""
+    usos, _ = _uma_volta(run)
+    assert usos, "O modelo pediu uma ferramenta, e ela não rodou."
+    assert usos == ["oi"], f"A ferramenta recebeu {usos}, e deveria receber 'oi' uma vez."
+
+
+def test_guarda(run):
+    """Guarda o resultado na conversa"""
+    _, messages = _uma_volta(run)
+    vistos = [m for m in messages if m.get("role") == "tool"]
+    assert vistos, 'Nenhuma mensagem com "role": "tool" foi guardada.'
+    assert vistos[0].get("name") == "eco", 'Falta o "name" da ferramenta na mensagem.'
+    assert vistos[0].get("content") == "ouvi oi", 'O "content" deveria ser o que a ferramenta devolveu.'
+
+
+def test_para(run):
+    """Para quando o modelo responde em texto"""
+    reset()
+    run("Fui cobrado duas vezes no pedido 4471.", model, TOOLS)
+    assert len(MODEL_CALLS) == 3, f"O teste esperava 3 chamadas ao modelo e registrou {len(MODEL_CALLS)}."
+
+
+def test_reembolso(run):
+    """Reembolsa 42,00 uma única vez"""
+    reset()
+    run("Fui cobrado duas vezes no pedido 4471.", model, TOOLS)
+    assert LEDGER == [("4471", 42.0)], f"Reembolsos emitidos: {LEDGER or 'nenhum'}."
+
+
+def test_limite(run):
+    """Respeita o limite de iterações"""
+    vezes = []
+
+    def teimoso(messages):
+        vezes.append(1)
+        return {"text": None, "calls": [{"name": "search_policy", "args": {"query": "prazo"}}]}
+
+    run("Qual é o prazo?", teimoso, TOOLS, 4)
+    assert len(vezes) == 4, f"O limite era de 4 iterações, mas o programa chamou o modelo {len(vezes)} vezes."
+
+
+TESTS = [test_roda, test_guarda, test_para, test_reembolso, test_limite]
+15:T767,# Este simulador escolhe a próxima ação a partir das mensagens
+# que o programa registrou e das ferramentas disponíveis.
+import re
+
+
+def ask(*calls):
+    return {"text": None, "calls": [{"name": n, "args": a} for n, a in calls]}
+
+
+def answer(text):
+    return {"text": text, "calls": []}
+
+
+def model(messages):
+    request = messages[0]["content"]
+    seen = {m["name"]: m["content"] for m in messages if m["role"] == "tool"}
+
+    number = re.search(r"\d{4}", request)
+    if not number:
+        return answer("Pode me dizer o número do pedido?")
+    number = number.group()
+
+    # primeiro, descobrir o que ainda não sabe
+    todo = []
+    if "get_order" in TOOLS and "get_order" not in seen:
+        todo.append(("get_order", {"order_id": number}))
+    if "search_policy" in TOOLS and "search_policy" not in seen:
+        todo.append(("search_policy", {"query": request}))
+    if todo:
+        return ask(*todo)
+
+    order = seen.get("get_order")
+    if order is None:
+        return answer("Não consigo consultar pedidos. Vou chamar um atendente.")
+    if "error" in order:
+        return answer(f"Não encontrei o pedido {number}. Confere o número?")
+    if "refund" in seen:
+        return answer(str(seen["refund"]))
+
+    if "search_policy" not in seen:
+        return answer("Consultei o pedido, mas não sei o que a loja permite sem consultar a política de devolução.")
+
+    extra = sum(order["charges"][1:])
+    amount = extra or (order["total"] if order["days"] <= 30 else 0)
+    if not amount:
+        return answer(f"O pedido tem {order['days']} dias, e o prazo é de 30. Posso oferecer crédito na loja.")
+    if "refund" not in TOOLS:
+        value = f"{amount:.2f}".replace(".", ",")
+        return answer(f"Você tem direito ao reembolso de R$ {value}, mas não consigo emitir o pagamento por aqui.")
+    return ask(("refund", {"order_id": number, "amount": amount}))
+f:[["children",{"s":"__PAGE__","h":512,"d":{"r":["$","$1","c",{"children":[[["$","header",null,{"className":"_vFpLq_bar","children":[["$","$L8",null,{"href":"/","className":"_vFpLq_brand","aria-label":"Latent","children":[["$","svg",null,{"viewBox":"0 0 32 32","width":28,"height":28,"aria-hidden":"true","children":[["$","circle",null,{"cx":"16","cy":"16","r":"10.5","fill":"none","stroke":"var(--ink-pale)","strokeWidth":"2.5"}],["$","circle",null,{"cx":"16","cy":"5.5","r":"4.5","fill":"currentColor"}],["$","circle",null,{"cx":"25.1","cy":"21.2","r":"4.5","fill":"var(--coral)"}],["$","circle",null,{"cx":"6.9","cy":"21.2","r":"4.5","fill":"var(--teal)"}]]}],["$","span",null,{"className":"_vFpLq_name","children":"Latent"}]]}],["$","div",null,{"className":"_vFpLq_middle","children":["$","nav",null,{"className":"PS_biG_bar","aria-label":"Módulo","children":[["$","$L8",null,{"href":"/curso/ia-agentica","className":"PS_biG_course","children":"IA Agêntica"}],["$","$L8",null,{"href":"/curso/ia-agentica/laco-minimo","className":"PS_biG_module","aria-current":"$undefined","children":[["$","span",null,{"children":1}]," ",["$","span",null,{"children":"Como funciona um agente de IA"}]]}],["$","ul",null,{"className":"PS_biG_areas","children":[["$","li","aula",{"children":["$","$L8",null,{"href":"/curso/ia-agentica/laco-minimo/aula","aria-current":"page","children":"Aula"}]}],["$","li","playground",{"children":["$","$L8",null,{"href":"/curso/ia-agentica/laco-minimo/playground","aria-current":"$undefined","children":"Playground"}]}],["$","li","livro",{"children":["$","$L8",null,{"href":"/curso/ia-agentica/laco-minimo/livro","aria-current":"$undefined","children":"Livro"}]}]]}]]}]}],["$","$L9",null,{}],false]}],["$","$L10",null,{"sources":{"executor":"$11","observer":"$12","environment":"$13","stopStart":"def run(request, model, tools, max_steps=10):\n    messages = [{\"role\": \"user\", \"content\": request}]\n    for _ in range(max_steps):\n        reply = model(messages)\n        messages.append({\"role\": \"assistant\", **reply})\n\n        # se reply[\"calls\"] estiver vazia, devolva messages\n\n    return messages\n","stopSolution":"def run(request, model, tools, max_steps=10):\n    messages = [{\"role\": \"user\", \"content\": request}]\n    for _ in range(max_steps):\n        reply = model(messages)\n        messages.append({\"role\": \"assistant\", **reply})\n\n        if not reply[\"calls\"]:\n            return messages\n\n    return messages\n","stopTests":"def _contar(run, calls, limite=6):\n    vezes = []\n\n    def modelo(messages):\n        vezes.append(1)\n        return {\"text\": None if calls else \"Pronto.\", \"calls\": calls}\n\n    ferramentas = {\"get_order\": lambda order_id: {}}\n    messages = run(\"Oi\", modelo, ferramentas, limite)\n    return len(vezes), messages\n\n\ndef test_para(run):\n    \"\"\"Encerra a execução quando a lista de chamadas está vazia\"\"\"\n    n, messages = _contar(run, [])\n    assert n == 1, f\"O modelo já tinha respondido e foi chamado {n} vezes.\"\n    assert messages, \"A função deveria devolver messages.\"\n\n\ndef test_segue(run):\n    \"\"\"Continua enquanto houver chamadas de ferramenta\"\"\"\n    n, _ = _contar(run, [{\"name\": \"get_order\", \"args\": {\"order_id\": \"4471\"}}])\n    assert n == 6, f\"A função terminou na iteração {n} com uma chamada de ferramenta pendente.\"\n\n\nTESTS = [test_para, test_segue]\n","actStart":"def run(request, model, tools, max_steps=10):\n    messages = [{\"role\": \"user\", \"content\": request}]\n    for _ in range(max_steps):\n        reply = model(messages)\n        messages.append({\"role\": \"assistant\", **reply})\n\n        if not reply[\"calls\"]:\n            return messages\n\n        for call in reply[\"calls\"]:\n            name, args = call[\"name\"], call[\"args\"]\n            # 1. rode tools[name] com os argumentos de args\n            # 2. acrescente a messages um dicionário com\n            #    \"role\": \"tool\", \"name\": name e \"content\": o resultado\n\n    return messages\n","actSolution":"def run(request, model, tools, max_steps=10):\n    messages = [{\"role\": \"user\", \"content\": request}]\n    for _ in range(max_steps):\n        reply = model(messages)\n        messages.append({\"role\": \"assistant\", **reply})\n\n        if not reply[\"calls\"]:\n            return messages\n\n        for call in reply[\"calls\"]:\n            name, args = call[\"name\"], call[\"args\"]\n            result = tools[name](**args)\n            messages.append({\"role\": \"tool\", \"name\": name, \"content\": result})\n\n    return messages\n","actTests":"$14","tools":"# O que o agente pode usar. Mude os pedidos, a política,\n# ou crie uma ferramenta e acrescente-a em TOOLS.\n\nORDERS = {\n    \"4471\": {\"item\": \"The Art of Search\", \"total\": 42.0, \"charges\": [42.0, 42.0], \"days\": 5},\n    \"4480\": {\"item\": \"Graph Theory Primer\", \"total\": 18.5, \"charges\": [18.5], \"days\": 12},\n    \"4533\": {\"item\": \"Atlas of Rivers\", \"total\": 120.0, \"charges\": [120.0], \"days\": 54},\n}\nPOLICY = (\n    \"Cobrança repetida é reembolsada por inteiro, a qualquer momento. \"\n    \"Arrependimento, só até 30 dias. Depois disso, ofereça crédito na loja.\"\n)\nLEDGER = []  # os reembolsos emitidos\n\n\ndef get_order(order_id):\n    return ORDERS.get(order_id, {\"error\": f\"o pedido {order_id} não existe\"})\n\n\ndef search_policy(query):\n    return POLICY\n\n\ndef refund(order_id, amount):\n    LEDGER.append((order_id, amount))\n    value = f\"{amount:.2f}\".replace(\".\", \",\")\n    return f\"Reembolsamos R$ {value} no pedido {order_id}.\"\n\n\nTOOLS = {\"get_order\": get_order, \"search_policy\": search_policy, \"refund\": refund}\n","model":"$15"}}]],["$L16","$L17","$L18","$L19"],"$L1a"]}],"p":false,"v":null}}]]
+e:[["children",{"s":"aula","h":512,"d":{"r":["$","$1","c",{"children":[null,["$","$L3",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L4",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":"$undefined","forbidden":"$undefined","unauthorized":"$undefined"}]]}],"p":false,"v":"$b"},"c":"$Qf"}]]
+d:[["children",{"s":"laco-minimo","h":512,"d":{"r":["$","$1","c",{"children":[null,["$","$L3",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L4",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":"$undefined","forbidden":"$undefined","unauthorized":"$undefined"}]]}],"p":false,"v":"$b"},"c":"$Qe"}]]
+c:[["children",{"s":"ia-agentica","h":512,"d":{"r":["$","$1","c",{"children":[null,["$","$L3",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L4",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":"$undefined","forbidden":"$undefined","unauthorized":"$undefined"}]]}],"p":false,"v":"$b"},"c":"$Qd"}]]
+a:[["children",{"s":"curso","h":512,"d":{"r":["$","$1","c",{"children":[null,["$","$L3",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L4",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":"$undefined","forbidden":"$undefined","unauthorized":"$undefined"}]]}],"p":false,"v":"$b"},"c":"$Qc"}]]
+0:{"P":null,"c":["","curso","ia-agentica","laco-minimo","aula",""],"q":"","i":false,"t":{"t":{"s":"","h":528,"d":{"r":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/42h9cesg27ye8.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}]],["$","html",null,{"data-scroll-behavior":"smooth","lang":"pt-BR","className":"gTN-XW_variable xZ5xHq_variable myenhq_variable","children":["$","body",null,{"children":["$","$L3",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L4",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":[[["$","header",null,{"className":"_vFpLq_bar","children":[["$","$L8",null,{"href":"/","className":"_vFpLq_brand","aria-label":"Latent","children":[["$","svg",null,{"viewBox":"0 0 32 32","width":28,"height":28,"aria-hidden":"true","children":[["$","circle",null,{"cx":"16","cy":"16","r":"10.5","fill":"none","stroke":"var(--ink-pale)","strokeWidth":"2.5"}],["$","circle",null,{"cx":"16","cy":"5.5","r":"4.5","fill":"currentColor"}],["$","circle",null,{"cx":"25.1","cy":"21.2","r":"4.5","fill":"var(--coral)"}],["$","circle",null,{"cx":"6.9","cy":"21.2","r":"4.5","fill":"var(--teal)"}]]}],["$","span",null,{"className":"_vFpLq_name","children":"Latent"}]]}],["$","div",null,{"className":"_vFpLq_middle","children":"$undefined"}],["$","$L9",null,{}],false]}],["$","main",null,{"className":"ZwnFmq_lost","children":[["$","h1",null,{"children":"Esta página não existe"}],["$","p",null,{"children":"O endereço pode ter mudado ou estar incompleto."}],["$","$L8",null,{"className":"btn","href":"/","children":"Ir para o início"}]]}]],[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/3cpy-ujzum_2r.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}]]],"forbidden":"$undefined","unauthorized":"$undefined"}]}]}]]}],"p":false,"v":null},"c":"$Qa"},"h":{"r":["$","$1","h",{"children":[null,["$","$L1c",null,{"children":"$L1d"}],["$","$L1f",null,{"children":[["$","div",null,{"hidden":true,"children":["$","$20",null,{"name":"Next.Metadata","children":"$L21"}]}],null]}],["$","meta",null,{"name":"next-size-adjust","content":""}]]}],"p":false,"v":null}},"m":"$undefined","G":["$22",[["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/42h9cesg27ye8.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}]]],"S":true,"r":"$undefined","s":"$undefined","a":"$undefined","p":"$undefined","d":"$undefined","b":"esxmXd_8zzzNw4Ja2na-t"}
+23:I[97367,["$2"],"OutletBoundary"]
+b:C
+16:["$","link","0",{"rel":"stylesheet","href":"/_next/static/chunks/3cpy-ujzum_2r.css","precedence":"next","crossOrigin":"$undefined","nonce":"$undefined"}]
+17:["$","script","script-0",{"src":"/_next/static/chunks/03c7r9tfb43he.js","async":true,"nonce":"$undefined"}]
+18:["$","script","script-1",{"src":"/_next/static/chunks/44yw9gmc4mx3e.js","async":true,"nonce":"$undefined"}]
+19:["$","script","script-2",{"src":"/_next/static/chunks/1qb5-hdj-o24p.js","async":true,"nonce":"$undefined"}]
+1a:["$","$L23",null,{"children":["$","$20",null,{"name":"Next.MetadataOutlet","children":"$@24"}]}]
+1d:[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]
+25:I[27201,["$2"],"IconMark"]
+21:[["$","title","0",{"children":"Como funciona um agente de IA, aula | Latent"}],["$","meta","1",{"name":"description","content":"Cursos de inteligência artificial para ler, simular e programar no navegador. O primeiro módulo de IA Agêntica está aberto."}],["$","meta","2",{"property":"og:title","content":"Como funciona um agente de IA, aula | Latent"}],["$","meta","3",{"property":"og:description","content":"Cursos de inteligência artificial para ler, simular e programar no navegador. O primeiro módulo de IA Agêntica está aberto."}],["$","meta","4",{"property":"og:site_name","content":"Latent"}],["$","meta","5",{"property":"og:locale","content":"pt_BR"}],["$","meta","6",{"property":"og:image","content":"https://latent-edu.github.io/opengraph-image.png?opengraph-image.1p3pt_e1gpdas.png"}],["$","meta","7",{"property":"og:image:type","content":"image/png"}],["$","meta","8",{"property":"og:image:width","content":"1200"}],["$","meta","9",{"property":"og:image:height","content":"630"}],["$","meta","10",{"property":"og:image:alt","content":"Latent, cursos interativos de IA\n"}],["$","meta","11",{"property":"og:type","content":"website"}],["$","meta","12",{"name":"twitter:card","content":"summary_large_image"}],["$","meta","13",{"name":"twitter:title","content":"Como funciona um agente de IA, aula | Latent"}],["$","meta","14",{"name":"twitter:description","content":"Cursos de inteligência artificial para ler, simular e programar no navegador. O primeiro módulo de IA Agêntica está aberto."}],["$","meta","15",{"name":"twitter:image","content":"https://latent-edu.github.io/opengraph-image.png?opengraph-image.1p3pt_e1gpdas.png"}],["$","meta","16",{"name":"twitter:image:alt","content":"Latent, cursos interativos de IA\n"}],["$","meta","17",{"name":"twitter:image:type","content":"image/png"}],["$","meta","18",{"name":"twitter:image:width","content":"1200"}],["$","meta","19",{"name":"twitter:image:height","content":"630"}],["$","link","20",{"rel":"icon","href":"/icon.svg?icon.1r07-hkuju4hz.svg","sizes":"any","type":"image/svg+xml"}],["$","$L25","21",{}]]
+24:null
